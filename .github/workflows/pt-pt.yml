@@ -1,5 +1,5 @@
 # Verifica que o texto em português segue o português europeu (AO90).
-# A Action vem do mirror público joaommota-labs/pt-pt-lint (tag v1).
+# A Action vem do mirror público joaommota-labs/pt-pt-lint (tag v1, fixada por SHA).
 name: pt-PT
 
 on:
@@ -18,8 +18,8 @@ concurrency:
 jobs:
   pt-pt:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    runs-on: ${{ vars.CI_RUNNER == 'self-hosted' && fromJSON('["self-hosted","linux","x64","joao-linux"]') || (vars.CI_RUNNER == 'blacksmith' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-latest') }}
+    runs-on: ${{ vars.CI_RUNNER == 'self-hosted' && fromJSON('["self-hosted","linux","x64","joao-linux"]') || (vars.CI_RUNNER == 'blacksmith' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04') }}
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: joaommota-labs/pt-pt-lint@v1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: joaommota-labs/pt-pt-lint@4069e7aae4a1096ff334177043f0baf09e7ca184 # v1
