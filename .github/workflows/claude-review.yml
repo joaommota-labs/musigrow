@@ -27,17 +27,23 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.type != 'Bot'
     runs-on: ${{ vars.CI_RUNNER == 'self-hosted' && fromJSON('["self-hosted","linux","x64","joao-linux"]') || 'ubuntu-24.04' }}
-    timeout-minutes: 30
+    # Room for two attempts of 20 minutes each plus checkout and the gate.
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
+      - name: Note the start time
+        id: started
+        run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Claude review
         id: review
         # A run without a verdict is retried once below; the gate decides.
         continue-on-error: true
+        timeout-minutes: 20
         uses: anthropics/claude-code-action@f3b070c88125d33dbae5653df5f143101d4ea9dc # v1.0.276
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -76,19 +82,38 @@ jobs:
       - name: Check for a verdict
         id: verdict
         env:
+          OUTCOME: ${{ steps.review.outcome }}
           RESULT: ${{ steps.review.outputs.structured_output }}
+          STARTED: ${{ steps.started.outputs.at }}
+          GH_TOKEN: ${{ github.token }}
+          COMMENTS: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments
         run: |
-          if printf '%s' "$RESULT" | jq -e '.important_findings | numbers' >/dev/null 2>&1; then
+          # Only a successful step can pass the gate, but findings reported by a
+          # failed one still block, so they are not retried away. The explicit
+          # non-empty check matters because jq 1.6 exits 0 on empty input.
+          count=$(printf '%s' "$RESULT" | jq -r '.important_findings | numbers' 2>/dev/null) || count=""
+          if [ -n "$count" ] && { [ "$OUTCOME" = success ] || [ "$count" -gt 0 ]; }; then
             echo "retry=false" >> "$GITHUB_OUTPUT"
-          else
+            exit 0
+          fi
+          # A retry starts afresh, so it must not hide comments the first attempt
+          # already posted. If they cannot be listed, do not retry either.
+          listed=true
+          posted=$(gh api "$COMMENTS" --paginate \
+            --jq '.[] | select(.user.login == "claude[bot]" and .created_at >= env.STARTED) | .id') || listed=false
+          if [ -z "$posted" ] && [ "$listed" = true ]; then
             echo "::warning::The review returned no verdict; retrying once."
             echo "retry=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No verdict, and the first attempt may have posted comments; not retrying."
+            echo "retry=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Claude review (retry)
         id: review_retry
         if: steps.verdict.outputs.retry == 'true'
         continue-on-error: true
+        timeout-minutes: 20
         uses: anthropics/claude-code-action@f3b070c88125d33dbae5653df5f143101d4ea9dc # v1.0.276
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -126,14 +151,17 @@ jobs:
 
       - name: Gate on Important findings
         env:
-          RESULT: ${{ steps.review_retry.outputs.structured_output || steps.review.outputs.structured_output }}
+          OUTCOME: ${{ steps.verdict.outputs.retry == 'true' && steps.review_retry.outcome || steps.review.outcome }}
+          # After a retry, only the retry's output counts, even when it is empty.
+          RESULT: ${{ steps.verdict.outputs.retry == 'true' && steps.review_retry.outputs.structured_output || (steps.verdict.outputs.retry != 'true' && steps.review.outputs.structured_output) || '' }}
         run: |
-          count=$(printf '%s' "$RESULT" | jq -er '.important_findings') || {
-            echo "::error::The review returned no verdict; re-run the Claude Review check."
-            exit 1
-          }
-          if [ "$count" -gt 0 ]; then
+          count=$(printf '%s' "$RESULT" | jq -r '.important_findings | numbers' 2>/dev/null) || count=""
+          if [ -n "$count" ] && [ "$count" -gt 0 ]; then
             echo "::error::Claude Review found $count Important finding(s); fix them and push."
+            exit 1
+          fi
+          if ! { [ "$OUTCOME" = success ] && [ -n "$count" ]; }; then
+            echo "::error::The review returned no verdict; re-run the Claude Review check."
             exit 1
           fi
           echo "Claude Review: no Important findings."
