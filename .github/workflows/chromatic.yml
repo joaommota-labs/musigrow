@@ -13,7 +13,8 @@ on:
 jobs:
   chromatic-deployment:
     # Operating System
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-24.04"') }}
+    timeout-minutes: 20
     # Job steps
     steps:
       - uses: actions/checkout@v3
